@@ -244,6 +244,12 @@ export const RichEditor: React.FC<RichEditorProps> = ({
             line-height: ${baseLineHeight}px !important;
         }
         li::marker { color: ${tintColor} !important; }
+        ul:not([data-type="taskList"]) li::marker {
+            content: '•  ' !important;
+            color: ${tintColor} !important;
+            font-family: 'Figtree', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+            font-size: ${fs(baseFontSize)}px !important;
+        }
         li p { margin: 0 !important; display: inline !important; }
 
         /* === TASK LIST — custom themed checkbox, mirrors MarkdownText checkbox style === */

@@ -1,7 +1,7 @@
 import { View, StyleSheet, ScrollView, Platform, Modal, Pressable, Keyboard, BackHandler, Share } from 'react-native';
 import { useLocalSearchParams, useRouter, Stack, useFocusEffect } from 'expo-router';
-import Animated, { Easing, FadeIn, FadeOut, useAnimatedStyle } from 'react-native-reanimated';
-import { useReanimatedKeyboardAnimation, useKeyboardState } from 'react-native-keyboard-controller';
+import Animated, { Easing, FadeIn, FadeOut } from 'react-native-reanimated';
+import { useKeyboardPadding } from '../../hooks/useKeyboardPadding';
 import { ThemedView } from '../../components/ui/ThemedView';
 import { ThemedText } from '../../components/ui/ThemedText';
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
@@ -120,22 +120,15 @@ export default function JournalEditorScreen() {
     const [isSaving, setIsSaving] = useState(false);
     const [showMoreMenu, setShowMoreMenu] = useState(false);
 
-    const { height: keyboardHeightSV, progress: keyboardProgressSV } = useReanimatedKeyboardAnimation();
-    const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
     // Pinned while the image source sheet is open: its native Modal hides the
     // keyboard, and the toolbar unmounting on keyboard-hide would close it.
     const [imageSheetOpen, setImageSheetOpen] = useState(false);
-    const keyboardPadStyle = useAnimatedStyle(() => ({
-        paddingBottom: isEditing ? Math.max(insets.bottom, -keyboardHeightSV.value) : insets.bottom,
-    }), [isEditing, insets.bottom]);
-    const toolbarHeight = Platform.OS === 'android' ? 40 : 38;
-    const toolbarFadeStyle = useAnimatedStyle(() => {
-        const p = (imageSheetOpen && !titleFocused) ? 1 : (titleFocused ? 0 : keyboardProgressSV.value);
-        return {
-            height: p * toolbarHeight,
-            opacity: p,
-        };
-    }, [imageSheetOpen, titleFocused, toolbarHeight]);
+    const { isKeyboardVisible, keyboardPadStyle, toolbarFadeStyle } = useKeyboardPadding({
+        isEditing,
+        bottomInset: insets.bottom,
+        imageSheetOpen,
+        titleFocused,
+    });
     const [imageSelection, setImageSelection] = useState<ImageSelection | null>(null);
     const [imageToolsPinned, setImageToolsPinned] = useState(false);
     const [imageActionTrigger, setImageActionTrigger] = useState<{ action: 'edit' | 'caption' | 'replace' | 'delete'; timestamp: number } | null>(null);

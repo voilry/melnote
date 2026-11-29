@@ -163,16 +163,16 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
         if (!line) {
             // But if the user intentionally had whitespace (spaces/tabs) on this line to skip a line:
             if (cleaned.length > 0) {
-                const spacerHeight = (style && typeof style.lineHeight === 'number') ? Math.round(style.lineHeight * 0.75) : 18;
-                return <View key={index} style={{ height: spacerHeight }} />;
+                const baseLH = (style && typeof style.lineHeight === 'number') ? style.lineHeight : 26;
+                return <View key={index} style={{ height: baseLH + 4 }} />;
             }
             return null;
         }
 
         // Handle explicit empty line / space spacer (&nbsp;, <br>)
         if (line === '&nbsp;' || line === '&#160;' || line === '\u00a0' || line === '<br>' || line === '<br/>' || line === '<br />') {
-            const spacerHeight = (style && typeof style.lineHeight === 'number') ? Math.round(style.lineHeight * 0.75) : 18;
-            return <View key={index} style={{ height: spacerHeight }} />;
+            const baseLH = (style && typeof style.lineHeight === 'number') ? style.lineHeight : 26;
+            return <View key={index} style={{ height: baseLH + 4 }} />;
         }
         // Handle images — block-level, own line (matches the converter).
         const image = parseMarkdownImage(line);
@@ -212,10 +212,11 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
 
         // Handle Blockquotes
         if (line.startsWith('> ')) {
+            const inlineBase = [styles.paragraph, { color: colors.secondary }, style, { marginBottom: 0 }];
             return (
                 <View key={index} style={[styles.blockquote, { borderLeftColor: colors.tint + '60', backgroundColor: colors.tint + '10' }]}>
-                    <ThemedText style={[styles.paragraph, { color: colors.secondary }, style]}>
-                        {renderInline(line.substring(2), [styles.paragraph, { color: colors.secondary }, style])}
+                    <ThemedText style={inlineBase}>
+                        {renderInline(line.substring(2), inlineBase)}
                     </ThemedText>
                 </View>
             );
@@ -228,6 +229,13 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
         if (taskMatch) {
             const isChecked = taskMatch[2].toLowerCase() === 'x';
             const taskText = taskMatch[3];
+            const inlineBase = [
+                styles.paragraph,
+                { color: colors.text },
+                isChecked && { opacity: 0.6, textDecorationLine: 'line-through' },
+                style,
+                { marginBottom: 0, flex: 1 },
+            ];
             return (
                 <View key={index} style={styles.listItem}>
                     <Pressable
@@ -245,20 +253,8 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
                     >
                         {isChecked && <Check size={11} color={tickColor} weight="bold" />}
                     </Pressable>
-                    <ThemedText
-                        style={[
-                            styles.paragraph,
-                            { color: colors.text },
-                            isChecked && { opacity: 0.6, textDecorationLine: 'line-through' },
-                            style,
-                        ]}
-                    >
-                        {renderInline(taskText, [
-                            styles.paragraph,
-                            { color: colors.text },
-                            isChecked && { opacity: 0.6, textDecorationLine: 'line-through' },
-                            style,
-                        ])}
+                    <ThemedText style={inlineBase}>
+                        {renderInline(taskText, inlineBase)}
                     </ThemedText>
                 </View>
             );
@@ -266,11 +262,12 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
 
         // Handle Bullets
         if (line.startsWith('- ') || line.startsWith('* ')) {
+            const inlineBase = [styles.paragraph, { color: colors.text }, style, { marginBottom: 0, flex: 1 }];
             return (
                 <View key={index} style={styles.listItem}>
-                    <ThemedText style={{ color: colors.tint, marginRight: 8 }}>•</ThemedText>
-                    <ThemedText style={[styles.paragraph, { color: colors.text }, style]}>
-                        {renderInline(line.substring(2), [styles.paragraph, { color: colors.text }, style])}
+                    <ThemedText style={[styles.paragraph, { color: colors.tint, marginRight: 8 }, style, { marginBottom: 0 }]}>•</ThemedText>
+                    <ThemedText style={inlineBase}>
+                        {renderInline(line.substring(2), inlineBase)}
                     </ThemedText>
                 </View>
             );
@@ -280,11 +277,12 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
         // so numbered entries render as lists in both the editor and reader.
         const orderedMatch = line.match(/^(\d+)\.\s+(.*)$/);
         if (orderedMatch) {
+            const inlineBase = [styles.paragraph, { color: colors.text }, style, { marginBottom: 0, flex: 1 }];
             return (
                 <View key={index} style={styles.listItem}>
-                    <ThemedText style={{ color: colors.tint, marginRight: 8 }}>{orderedMatch[1]}.</ThemedText>
-                    <ThemedText style={[styles.paragraph, { color: colors.text }, style]}>
-                        {renderInline(orderedMatch[2], [styles.paragraph, { color: colors.text }, style])}
+                    <ThemedText style={[styles.paragraph, { color: colors.tint, marginRight: 8 }, style, { marginBottom: 0 }]}>{orderedMatch[1]}.</ThemedText>
+                    <ThemedText style={inlineBase}>
+                        {renderInline(orderedMatch[2], inlineBase)}
                     </ThemedText>
                 </View>
             );
@@ -458,6 +456,7 @@ const styles = StyleSheet.create({
         marginTop: 16,
         marginBottom: 8,
         letterSpacing: -0.5,
+        includeFontPadding: false,
     },
     h2: {
         fontSize: 20,
@@ -465,6 +464,7 @@ const styles = StyleSheet.create({
         fontFamily: Typography.fontFamily.extrabold,
         marginTop: 12,
         marginBottom: 6,
+        includeFontPadding: false,
     },
     h3: {
         fontSize: 18,
@@ -472,17 +472,19 @@ const styles = StyleSheet.create({
         fontFamily: Typography.fontFamily.bold,
         marginTop: 10,
         marginBottom: 4,
+        includeFontPadding: false,
     },
     paragraph: {
         fontSize: 16,
         lineHeight: 26,
         marginBottom: 4,
+        includeFontPadding: false,
     },
     listItem: {
         flexDirection: 'row',
         alignItems: 'flex-start',
         marginBottom: 4,
-        paddingLeft: 4,
+        paddingLeft: 8,
     },
     checkbox: {
         width: 18,
@@ -505,13 +507,15 @@ const styles = StyleSheet.create({
         opacity: 0.6,
     },
     imageBlock: {
-        marginVertical: 8,
+        marginVertical: 10,
     },
     imageCaption: {
         fontSize: 13,
         lineHeight: 18,
-        marginTop: 6,
+        fontFamily: Typography.fontFamily.italic,
+        marginTop: 4,
         opacity: 0.75,
+        includeFontPadding: false,
     },
     image: {
         width: '100%',

@@ -22,6 +22,7 @@ export const IMAGE_TOOLS_JS = `
   var indicator = null;
   var lastSelectionKey = '';
   var dragState = null;
+  var dragScrollRaf = null;
   var resizeState = null;
   var pressCandidate = null;
   var menuVisible = false;
@@ -100,7 +101,7 @@ export const IMAGE_TOOLS_JS = `
     style.id = 'melnote-image-tools-css';
     style.textContent = [
       '#melnote-image-overlay { position:absolute; left:0; top:0; width:100%; height:0; z-index:2147483645; pointer-events:none; }',
-      '#melnote-captions-layer { position:absolute; left:0; top:0; width:100%; pointer-events:none; z-index:2147483640; }',
+      '#melnote-captions-layer { position:absolute; left:0; top:0; width:100%; height:0; overflow:visible; pointer-events:none; z-index:2147483640; }',
       '.melnote-corner-handle { position:absolute; width:44px; height:44px; display:flex; align-items:flex-end; justify-content:flex-end; pointer-events:auto; touch-action:none; z-index:2147483646; cursor:nwse-resize; -webkit-tap-highlight-color:transparent; }',
       '.melnote-corner-line { width:16px; height:16px; border-right:3.5px solid var(--melnote-tint, #B45309); border-bottom:3.5px solid var(--melnote-tint, #B45309); border-bottom-right-radius:8px; margin-right:3px; margin-bottom:3px; box-sizing:border-box; filter:drop-shadow(0 1px 3px rgba(0,0,0,0.45)); transition:transform 0.1s ease; }',
       '.melnote-corner-handle:active .melnote-corner-line { transform:scale(1.2); }',
@@ -159,16 +160,29 @@ export const IMAGE_TOOLS_JS = `
 
   function ensureCaptionsLayer() {
     injectCSS();
-    if (!captionsLayer || !document.body.contains(captionsLayer)) {
+    var pm = document.querySelector('.ProseMirror');
+    var host = (pm && pm.parentNode) ? pm.parentNode : document.body;
+    if (host && host.nodeType === 1) {
+      try {
+        if (getComputedStyle(host).position === 'static') {
+          host.style.position = 'relative';
+        }
+      } catch (e) { }
+    }
+    if (!captionsLayer || captionsLayer.parentNode !== host) {
+      if (captionsLayer && captionsLayer.parentNode) {
+        try { captionsLayer.parentNode.removeChild(captionsLayer); } catch (e) { }
+      }
       captionsLayer = document.createElement('div');
       captionsLayer.id = 'melnote-captions-layer';
-      document.body.appendChild(captionsLayer);
+      host.appendChild(captionsLayer);
     }
     return captionsLayer;
   }
 
   function updateCaptions(ed) {
     var layer = ensureCaptionsLayer();
+    var layerRect = layer.getBoundingClientRect();
 
     var livePositions = {};
     ed.state.doc.descendants(function (node, pos) {
@@ -205,8 +219,8 @@ export const IMAGE_TOOLS_JS = `
 
       var rect = el.getBoundingClientRect();
       var align = alignOf(node);
-      var left = rect.left + window.scrollX;
-      var top = rect.top + window.scrollY + rect.height + 4;
+      var left = rect.left - layerRect.left;
+      var top = rect.top - layerRect.top + rect.height + 4;
 
       capEl.style.left = left + 'px';
       capEl.style.top = top + 'px';
@@ -693,14 +707,18 @@ export const IMAGE_TOOLS_JS = `
       node: node,
       el: candidate.el,
       clone: clone,
+      startRectLeft: rect.left,
+      startRectTop: rect.top,
       startX: candidate.x,
       startY: candidate.y,
       drop: null,
+      lastX: candidate.x,
       lastY: candidate.y
     };
     candidate.el.style.opacity = '0.22';
     document.body.classList.add('melnote-image-dragging');
     hideOverlay();
+    startDragAutoScroll();
     if (navigator.vibrate) { try { navigator.vibrate(12); } catch (e) { } }
   }
 
@@ -755,22 +773,84 @@ export const IMAGE_TOOLS_JS = `
     indicator.style.top = (drop.top - 1.5) + 'px';
   }
 
+  function findDragScroller() {
+    var pm = document.querySelector('.ProseMirror');
+    var el = pm ? pm.parentElement : null;
+    while (el && el !== document.body && el !== document.documentElement) {
+      try {
+        var ov = getComputedStyle(el).overflowY;
+        if ((ov === 'auto' || ov === 'scroll') && el.scrollHeight > el.clientHeight + 2) {
+          return el;
+        }
+      } catch (e) { }
+      el = el.parentElement;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function stopDragAutoScroll() {
+    if (dragScrollRaf != null) {
+      cancelAnimationFrame(dragScrollRaf);
+      dragScrollRaf = null;
+    }
+  }
+
+  function startDragAutoScroll() {
+    stopDragAutoScroll();
+    var step = function () {
+      if (!dragState) {
+        dragScrollRaf = null;
+        return;
+      }
+      var scroller = findDragScroller();
+      if (scroller) {
+        var isRoot = scroller === document.scrollingElement || scroller === document.documentElement || scroller === document.body;
+        var boundsTop = 0;
+        var boundsBottom = window.innerHeight;
+        if (!isRoot && scroller.getBoundingClientRect) {
+          var sr = scroller.getBoundingClientRect();
+          boundsTop = sr.top;
+          boundsBottom = sr.bottom;
+        }
+        var edge = 88;
+        var y = dragState.lastY;
+        var dy = 0;
+        if (y < boundsTop + edge) {
+          var upRatio = Math.min(1, Math.max(0, (boundsTop + edge - y) / edge));
+          dy = -Math.round(4 + upRatio * 14);
+        } else if (y > boundsBottom - edge) {
+          var downRatio = Math.min(1, Math.max(0, (y - (boundsBottom - edge)) / edge));
+          dy = Math.round(4 + downRatio * 14);
+        }
+        if (dy !== 0) {
+          var prevTop = scroller.scrollTop;
+          scroller.scrollTop = prevTop + dy;
+          if (scroller.scrollTop !== prevTop) {
+            dragState.drop = computeDrop(dragState.lastX, dragState.lastY);
+            updateIndicator(dragState.drop);
+          }
+        }
+      }
+      dragScrollRaf = requestAnimationFrame(step);
+    };
+    dragScrollRaf = requestAnimationFrame(step);
+  }
+
   function moveDrag(event) {
     var dx = event.clientX - dragState.startX;
     var dy = event.clientY - dragState.startY;
-    var rect = dragState.el.getBoundingClientRect();
-    dragState.clone.style.left = (rect.left + dx) + 'px';
-    dragState.clone.style.top = (rect.top + dy) + 'px';
+    dragState.clone.style.left = (dragState.startRectLeft + dx) + 'px';
+    dragState.clone.style.top = (dragState.startRectTop + dy) + 'px';
 
-    var viewportY = event.clientY;
-    if (viewportY < 90) window.scrollBy(0, -12);
-    else if (viewportY > window.innerHeight - 90) window.scrollBy(0, 12);
+    dragState.lastX = event.clientX;
+    dragState.lastY = event.clientY;
 
-    dragState.drop = computeDrop(event.clientX, viewportY);
+    dragState.drop = computeDrop(event.clientX, event.clientY);
     updateIndicator(dragState.drop);
   }
 
   function finishDrag() {
+    stopDragAutoScroll();
     var state = dragState;
     dragState = null;
     document.body.classList.remove('melnote-image-dragging');
@@ -903,6 +983,7 @@ export const IMAGE_TOOLS_JS = `
     cancelPress();
     if (resizeState) { finishResize(); return; }
     if (dragState) {
+      stopDragAutoScroll();
       var state = dragState;
       dragState = null;
       try { state.clone.remove(); } catch (e) { }

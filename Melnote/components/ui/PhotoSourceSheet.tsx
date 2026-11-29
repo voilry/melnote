@@ -39,12 +39,13 @@ interface PhotoSourceSheetProps {
 export function PhotoSourceSheet({ visible, onClose, onPicked, title }: PhotoSourceSheetProps) {
     const { colors } = useAppTheme();
     const insets = useSafeAreaInsets();
-    const [importing, setImporting] = React.useState(false);
+    const [importingSource, setImportingSource] = React.useState<'library' | 'camera' | null>(null);
+    const importing = importingSource !== null;
     const { mounted, showContent } = useModalPresence(visible);
 
     const pick = async (source: 'library' | 'camera') => {
         if (importing) return;
-        setImporting(true);
+        setImportingSource(source);
         try {
             // The permission prompt, the picker and the camera all take the app
             // off the screen. Announcing the whole flow stops the app lock
@@ -85,7 +86,7 @@ export function PhotoSourceSheet({ visible, onClose, onPicked, title }: PhotoSou
                 'That photo could not be added. Try a different image.'
             );
         } finally {
-            setImporting(false);
+            setImportingSource(null);
         }
     };
 
@@ -136,7 +137,7 @@ export function PhotoSourceSheet({ visible, onClose, onPicked, title }: PhotoSou
                             accessibilityRole="button"
                             accessibilityLabel="Choose from photo library"
                         >
-                            {importing
+                            {importingSource === 'library'
                                 ? <ActivityIndicator size="small" color={colors.tint} />
                                 : <PhotoAlbum size={20} color={colors.text} />}
                             <ThemedText style={[styles.label, { color: colors.text }]}>
@@ -154,7 +155,9 @@ export function PhotoSourceSheet({ visible, onClose, onPicked, title }: PhotoSou
                             accessibilityRole="button"
                             accessibilityLabel="Take a photo"
                         >
-                            <Camera size={20} color={colors.text} />
+                            {importingSource === 'camera'
+                                ? <ActivityIndicator size="small" color={colors.tint} />
+                                : <Camera size={20} color={colors.text} />}
                             <ThemedText style={[styles.label, { color: colors.text }]}>
                                 Take photo
                             </ThemedText>
