@@ -2,7 +2,7 @@
   "expo": {
     "name": "Melnote",
     "slug": "melnote",
-    "version": "0.5.2",
+    "version": "0.5.3",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -16,7 +16,7 @@
         "backgroundColor": "#F8F3EB"
       },
       "package": "com.voilry.melnote",
-      "versionCode": 4
+      "versionCode": 5
     },
     "web": {
       "favicon": "./assets/favicon.png",
