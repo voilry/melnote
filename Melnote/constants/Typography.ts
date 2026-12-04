@@ -14,6 +14,7 @@ export const Typography = {
         black: 'Figtree-Black',
         display: 'Display-Bold',
         serif: 'Serif-Bold',
+        mono: 'Mono-Regular',
     },
     // Font Weights
     weight: {

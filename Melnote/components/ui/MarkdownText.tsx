@@ -1,5 +1,6 @@
-import React from 'react';
-import { View, StyleSheet, Text, Platform, Image, Pressable } from 'react-native';
+import React, { useImperativeHandle } from 'react';
+import { View, StyleSheet, Text, Platform, Image, Pressable, type LayoutChangeEvent } from 'react-native';
+import type { EditorScrollAnchor } from './RichEditor';
 import { ThemedText } from './ThemedText';
 import { useAppTheme } from '../../hooks/useAppTheme';
 import { Typography } from '../../constants/Typography';
@@ -29,6 +30,14 @@ interface MarkdownTextProps {
     onToggleTask?: (lineIndex: number, newChecked: boolean) => void;
     /** Optional callback when markdown content changes due to checklist toggling. */
     onContentChange?: (newContent: string) => void;
+    /** Optional anchor to restore when the viewer mounts/lays out. */
+    restoreAnchor?: EditorScrollAnchor | null;
+    /** Called with the Y offset inside MarkdownText once the target block lays out. */
+    onRestoreOffset?: (localY: number) => void;
+}
+
+export interface MarkdownTextHandle {
+    getScrollAnchor: (localScrollY: number) => EditorScrollAnchor;
 }
 
 /**
@@ -43,17 +52,30 @@ const ALIGN_SELF: Record<ImageAlign, 'flex-start' | 'center' | 'flex-end'> = {
     right: 'flex-end',
 };
 
-const MarkdownImage: React.FC<{ info: MarkdownImageInfo; onPress: () => void }> = ({ info, onPress }) => {
+// Cache natural aspect ratios by URI so re-opening a note never flashes a
+// mismatched 4:3 placeholder crop ("zoom-in then snap back") before getSize resolves.
+const imageRatioCache = new Map<string, number>();
+
+const MarkdownImage: React.FC<{ info: MarkdownImageInfo; onPress: () => void; onLayout?: (e: LayoutChangeEvent) => void }> = React.memo(({ info, onPress, onLayout }) => {
     const { colors } = useAppTheme();
     const uri = mediaUri(info.src);
-    const [ratio, setRatio] = React.useState(4 / 3);
+    const [ratio, setRatio] = React.useState<number | null>(() => imageRatioCache.get(uri) ?? null);
 
     React.useEffect(() => {
+        const cached = imageRatioCache.get(uri);
+        if (cached) {
+            setRatio(cached);
+            return;
+        }
         let alive = true;
         Image.getSize(
             uri,
             (width, height) => {
-                if (alive && width > 0 && height > 0) setRatio(width / height);
+                if (alive && width > 0 && height > 0) {
+                    const next = width / height;
+                    imageRatioCache.set(uri, next);
+                    setRatio(next);
+                }
             },
             () => { }
         );
@@ -65,6 +87,7 @@ const MarkdownImage: React.FC<{ info: MarkdownImageInfo; onPress: () => void }> 
 
     return (
         <View
+            onLayout={onLayout}
             style={[
                 styles.imageBlock,
                 { width: `${width}%`, alignSelf: ALIGN_SELF[info.align] || 'center' },
@@ -77,8 +100,19 @@ const MarkdownImage: React.FC<{ info: MarkdownImageInfo; onPress: () => void }> 
             >
                 <Image
                     source={{ uri }}
-                    style={[styles.image, { aspectRatio: ratio }]}
-                    resizeMode="cover"
+                    style={[
+                        styles.image,
+                        { aspectRatio: ratio ?? 4 / 3, opacity: ratio === null ? 0 : 1 },
+                    ]}
+                    resizeMode="contain"
+                    onLoad={(e) => {
+                        const src = e.nativeEvent?.source;
+                        if (src && src.width > 0 && src.height > 0) {
+                            const next = src.width / src.height;
+                            imageRatioCache.set(uri, next);
+                            if (ratio !== next) setRatio(next);
+                        }
+                    }}
                 />
             </Pressable>
             {info.caption ? (
@@ -90,19 +124,75 @@ const MarkdownImage: React.FC<{ info: MarkdownImageInfo; onPress: () => void }> 
             ) : null}
         </View>
     );
-};
+});
 
-export const MarkdownText: React.FC<MarkdownTextProps> = ({
+export const MarkdownText = React.forwardRef<MarkdownTextHandle, MarkdownTextProps>(({
     content,
     style,
     paddingHorizontal = 0,
     mentionNames,
     onToggleTask,
     onContentChange,
-}) => {
+    restoreAnchor,
+    onRestoreOffset,
+}, ref) => {
     const { colors, theme } = useAppTheme();
     const isDark = theme === 'dark';
     const tickColor = isDark ? '#000000' : '#ffffff';
+    const blockLayoutsRef = React.useRef<Map<number, { y: number; height: number }>>(new Map());
+    const blockCountRef = React.useRef(0);
+    const restoredAnchorKeyRef = React.useRef<string | null>(null);
+
+    React.useEffect(() => {
+        blockLayoutsRef.current.clear();
+        restoredAnchorKeyRef.current = null;
+    }, [content]);
+
+    useImperativeHandle(ref, () => ({
+        getScrollAnchor: (localScrollY: number): EditorScrollAnchor => {
+            if (localScrollY <= 2) return { blockIndex: -1, ratio: 0 };
+            const count = blockCountRef.current;
+            if (count === 0) return { blockIndex: -1, ratio: 0 };
+            let chosenIndex = 0;
+            let chosenRatio = 0;
+            for (let i = 0; i < count; i++) {
+                const layout = blockLayoutsRef.current.get(i);
+                if (!layout) continue;
+                if (layout.y + layout.height > localScrollY + 2) {
+                    chosenIndex = i;
+                    const h = layout.height || 1;
+                    chosenRatio = Math.max(0, Math.min(1, (localScrollY - layout.y) / h));
+                    break;
+                }
+                chosenIndex = i;
+                chosenRatio = 0;
+            }
+            return { blockIndex: chosenIndex, ratio: chosenRatio };
+        },
+    }), []);
+
+    const tryRestoreAnchor = React.useCallback((blockIdx: number) => {
+        if (!restoreAnchor || !onRestoreOffset) return;
+        const key = `${restoreAnchor.blockIndex}:${restoreAnchor.ratio.toFixed(3)}`;
+        if (restoredAnchorKeyRef.current === key) return;
+        if (restoreAnchor.blockIndex < 0) {
+            restoredAnchorKeyRef.current = key;
+            onRestoreOffset(0);
+            return;
+        }
+        const targetIdx = Math.min(restoreAnchor.blockIndex, Math.max(0, blockCountRef.current - 1));
+        if (blockIdx !== targetIdx) return;
+        const layout = blockLayoutsRef.current.get(targetIdx);
+        if (!layout) return;
+        restoredAnchorKeyRef.current = key;
+        onRestoreOffset(Math.max(0, layout.y + (restoreAnchor.ratio || 0) * layout.height));
+    }, [restoreAnchor, onRestoreOffset]);
+
+    const handleBlockLayout = React.useCallback((blockIdx: number, e: LayoutChangeEvent) => {
+        const { y, height } = e.nativeEvent.layout;
+        blockLayoutsRef.current.set(blockIdx, { y, height });
+        tryRestoreAnchor(blockIdx);
+    }, [tryRestoreAnchor]);
 
     const handleToggleTask = (lineIdx: number, currentlyChecked: boolean) => {
         if (onToggleTask) {
@@ -155,7 +245,7 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
         }
     }, [mentionNames]);
 
-    const parseLine = (rawLine: string, index: number) => {
+    const parseLine = (rawLine: string, index: number, onBlockLayout: (e: LayoutChangeEvent) => void) => {
         const cleaned = rawLine.replace(/\r/g, '');
         const line = cleaned.trim();
         // Blank markdown lines are paragraph separators — paragraph margins
@@ -164,7 +254,7 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
             // But if the user intentionally had whitespace (spaces/tabs) on this line to skip a line:
             if (cleaned.length > 0) {
                 const baseLH = (style && typeof style.lineHeight === 'number') ? style.lineHeight : 26;
-                return <View key={index} style={{ height: baseLH + 4 }} />;
+                return <View key={index} onLayout={onBlockLayout} style={{ height: baseLH + 4 }} />;
             }
             return null;
         }
@@ -172,39 +262,39 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
         // Handle explicit empty line / space spacer (&nbsp;, <br>)
         if (line === '&nbsp;' || line === '&#160;' || line === '\u00a0' || line === '<br>' || line === '<br/>' || line === '<br />') {
             const baseLH = (style && typeof style.lineHeight === 'number') ? style.lineHeight : 26;
-            return <View key={index} style={{ height: baseLH + 4 }} />;
+            return <View key={index} onLayout={onBlockLayout} style={{ height: baseLH + 4 }} />;
         }
         // Handle images — block-level, own line (matches the converter).
         const image = parseMarkdownImage(line);
         if (image) {
             const position = imageLineIndex.get(index) ?? 0;
-            return <MarkdownImage key={index} info={image} onPress={() => setViewerIndex(position)} />;
+            return <MarkdownImage key={index} info={image} onLayout={onBlockLayout} onPress={() => setViewerIndex(position)} />;
         }
 
         // Handle Horizontal Rule — explicit check first, then regex fallback
         if (line === '---' || line === '___' || /^[-*_]{3,}$/.test(line)) {
             return (
-                <View key={index} style={[styles.divider, { backgroundColor: colors.border }]} />
+                <View key={index} onLayout={onBlockLayout} style={[styles.divider, { backgroundColor: colors.border }]} />
             );
         }
         // Handle Headings
         if (line.startsWith('# ')) {
             return (
-                <ThemedText key={index} style={[styles.h1, { color: colors.text }]}>
+                <ThemedText key={index} onLayout={onBlockLayout} style={[styles.h1, { color: colors.text }]}>
                     {renderInline(line.substring(2), [styles.h1, { color: colors.text }])}
                 </ThemedText>
             );
         }
         if (line.startsWith('## ')) {
             return (
-                <ThemedText key={index} style={[styles.h2, { color: colors.text }]}>
+                <ThemedText key={index} onLayout={onBlockLayout} style={[styles.h2, { color: colors.text }]}>
                     {renderInline(line.substring(3), [styles.h2, { color: colors.text }])}
                 </ThemedText>
             );
         }
         if (line.startsWith('### ')) {
             return (
-                <ThemedText key={index} style={[styles.h3, { color: colors.text }]}>
+                <ThemedText key={index} onLayout={onBlockLayout} style={[styles.h3, { color: colors.text }]}>
                     {renderInline(line.substring(4), [styles.h3, { color: colors.text }])}
                 </ThemedText>
             );
@@ -214,7 +304,7 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
         if (line.startsWith('> ')) {
             const inlineBase = [styles.paragraph, { color: colors.secondary }, style, { marginBottom: 0 }];
             return (
-                <View key={index} style={[styles.blockquote, { borderLeftColor: colors.tint + '60', backgroundColor: colors.tint + '10' }]}>
+                <View key={index} onLayout={onBlockLayout} style={[styles.blockquote, { borderLeftColor: colors.tint + '60', backgroundColor: colors.tint + '10' }]}>
                     <ThemedText style={inlineBase}>
                         {renderInline(line.substring(2), inlineBase)}
                     </ThemedText>
@@ -237,7 +327,7 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
                 { marginBottom: 0, flex: 1 },
             ];
             return (
-                <View key={index} style={styles.listItem}>
+                <View key={index} onLayout={onBlockLayout} style={styles.listItem}>
                     <Pressable
                         onPress={() => handleToggleTask(index, isChecked)}
                         hitSlop={8}
@@ -264,7 +354,7 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
         if (line.startsWith('- ') || line.startsWith('* ')) {
             const inlineBase = [styles.paragraph, { color: colors.text }, style, { marginBottom: 0, flex: 1 }];
             return (
-                <View key={index} style={styles.listItem}>
+                <View key={index} onLayout={onBlockLayout} style={styles.listItem}>
                     <ThemedText style={[styles.paragraph, { color: colors.tint, marginRight: 8 }, style, { marginBottom: 0 }]}>•</ThemedText>
                     <ThemedText style={inlineBase}>
                         {renderInline(line.substring(2), inlineBase)}
@@ -279,7 +369,7 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
         if (orderedMatch) {
             const inlineBase = [styles.paragraph, { color: colors.text }, style, { marginBottom: 0, flex: 1 }];
             return (
-                <View key={index} style={styles.listItem}>
+                <View key={index} onLayout={onBlockLayout} style={styles.listItem}>
                     <ThemedText style={[styles.paragraph, { color: colors.tint, marginRight: 8 }, style, { marginBottom: 0 }]}>{orderedMatch[1]}.</ThemedText>
                     <ThemedText style={inlineBase}>
                         {renderInline(orderedMatch[2], inlineBase)}
@@ -289,7 +379,7 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
         }
 
         return (
-            <ThemedText key={index} style={[styles.paragraph, { color: colors.text }, style]}>
+            <ThemedText key={index} onLayout={onBlockLayout} style={[styles.paragraph, { color: colors.text }, style]}>
                 {renderInline(line, [styles.paragraph, { color: colors.text }, style])}
             </ThemedText>
         );
@@ -387,11 +477,14 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
                 );
             } else if (matchStr.startsWith('`') && matchStr.endsWith('`') && matchStr.length >= 2) {
                 parts.push(
-                    <View key={`c-${mIdx}`} style={[styles.inlineCodeContainer, { backgroundColor: colors.surface }]}>
-                        <Text allowFontScaling={false} maxFontSizeMultiplier={1} style={[baseStyle, styles.inlineCode, { color: colors.tint }]}>
-                            {matchStr.substring(1, matchStr.length - 1)}
-                        </Text>
-                    </View>
+                    <Text
+                        key={`c-${mIdx}`}
+                        allowFontScaling={false}
+                        maxFontSizeMultiplier={1}
+                        style={[baseStyle, styles.inlineCode, { backgroundColor: colors.surface, color: colors.tint }]}
+                    >
+                        {` ${matchStr.substring(1, matchStr.length - 1)} `}
+                    </Text>
                 );
             }
             lastIdx = regex.lastIndex;
@@ -432,9 +525,75 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
         return out.length > 0 ? out : text;
     };
 
+    const renderedBlocks: React.ReactNode[] = [];
+    let nextBlockIdx = 0;
+    let inCodeBlock = false;
+    let codeBlockLines: string[] = [];
+    let codeBlockStartIdx = 0;
+
+    const flushCodeBlock = (keyIndex: number, blockLines: string[]) => {
+        const blockIdx = nextBlockIdx++;
+        renderedBlocks.push(
+            <View
+                key={`codeblock-${keyIndex}`}
+                onLayout={(e) => handleBlockLayout(blockIdx, e)}
+                style={[styles.codeBlock, { backgroundColor: colors.surface }]}
+            >
+                <Text
+                    allowFontScaling={false}
+                    maxFontSizeMultiplier={1}
+                    style={[styles.codeBlockText, { color: colors.text }]}
+                >
+                    {blockLines.join('\n')}
+                </Text>
+            </View>
+        );
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+        const raw = lines[i];
+        const cleaned = raw.replace(/\r/g, '');
+        const trimmed = cleaned.trim();
+        if (trimmed.startsWith('```')) {
+            if (!inCodeBlock) {
+                inCodeBlock = true;
+                codeBlockLines = [];
+                codeBlockStartIdx = i;
+            } else {
+                inCodeBlock = false;
+                flushCodeBlock(codeBlockStartIdx, codeBlockLines);
+                codeBlockLines = [];
+            }
+            continue;
+        }
+        if (inCodeBlock) {
+            codeBlockLines.push(cleaned);
+            continue;
+        }
+        if (!trimmed && cleaned.length === 0) continue;
+
+        const blockIdx = nextBlockIdx++;
+        renderedBlocks.push(parseLine(raw, i, (e) => handleBlockLayout(blockIdx, e)));
+    }
+    if (inCodeBlock) {
+        flushCodeBlock(codeBlockStartIdx, codeBlockLines);
+    }
+    blockCountRef.current = nextBlockIdx;
+
+    const handleContainerLayout = React.useCallback(() => {
+        if (!restoreAnchor || !onRestoreOffset) return;
+        const targetIdx = restoreAnchor.blockIndex < 0
+            ? -1
+            : Math.min(restoreAnchor.blockIndex, Math.max(0, blockCountRef.current - 1));
+        tryRestoreAnchor(targetIdx);
+    }, [restoreAnchor, onRestoreOffset, tryRestoreAnchor]);
+
     return (
-        <View style={[styles.container, { paddingHorizontal: paddingHorizontal ?? 0 }]}>
-            {lines.map((line, i) => parseLine(line, i))}
+        <View
+            onLayout={handleContainerLayout}
+            style={[styles.container, { paddingHorizontal: paddingHorizontal ?? 0 }]}
+        >
+            {renderedBlocks}
             <ImageViewer
                 visible={viewerIndex !== null}
                 images={viewerImages}
@@ -443,7 +602,7 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
             />
         </View>
     );
-};
+});
 
 const styles = StyleSheet.create({
     container: {
@@ -530,16 +689,21 @@ const styles = StyleSheet.create({
         marginVertical: 8,
         borderRadius: 4,
     },
-    inlineCodeContainer: {
-        paddingHorizontal: 6,
-        paddingTop: 3,
-        paddingBottom: 1,
-        borderRadius: 6,
-        marginHorizontal: 2,
-        alignSelf: 'flex-start',
-    },
     inlineCode: {
-        fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-        fontSize: 14,
+        fontFamily: Typography.fontFamily.mono,
+        fontWeight: undefined,
+        fontStyle: undefined,
+        fontSize: 12,
+    },
+    codeBlock: {
+        borderRadius: 8,
+        paddingVertical: 8,
+        paddingHorizontal: 10,
+        marginVertical: 6,
+    },
+    codeBlockText: {
+        fontFamily: Typography.fontFamily.mono,
+        fontSize: 12,
+        lineHeight: 18,
     },
 });

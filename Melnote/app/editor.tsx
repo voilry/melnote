@@ -4,7 +4,7 @@ import Animated, { Easing, FadeIn, FadeOut } from 'react-native-reanimated';
 import { useKeyboardPadding } from '../hooks/useKeyboardPadding';
 import { ThemedView } from '../components/ui/ThemedView';
 import { ThemedText } from '../components/ui/ThemedText';
-import { MarkdownText } from '../components/ui/MarkdownText';
+import { MarkdownText, type MarkdownTextHandle } from '../components/ui/MarkdownText';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { PersonRepository } from '../db/repositories/PersonRepository';
 import { EntryRepository } from '../db/repositories/EntryRepository';
@@ -16,7 +16,7 @@ import { EditorToolbar } from '../components/ui/EditorToolbar';
 import { ImageToolbar, type ImageAttrUpdate, type ImageSelection } from '../components/ui/ImageToolbar';
 import { ScreenHeader } from '../components/ui/ScreenHeader';
 import { ScalePressable } from '../components/ui/ScalePressable';
-import { RichEditor } from '../components/ui/RichEditor';
+import { RichEditor, type EditorScrollAnchor } from '../components/ui/RichEditor';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useEditorBridge, TenTapStartKit } from '@10play/tentap-editor';
 import { markdownToHtml, htmlToMarkdown } from '../utils/markdownConverter';
@@ -80,6 +80,13 @@ export default function EditorScreen() {
     const shownImageSelection = imageSelection ?? lastImageSelectionRef.current;
     const isDataLoadedRef = useRef(false);
     const isSyncingDocRef = useRef(false);
+    const viewerScrollRef = useRef<ScrollView>(null);
+    const viewerScrollYRef = useRef(0);
+    const markdownTextRef = useRef<MarkdownTextHandle>(null);
+    const editorScrollAnchorRef = useRef<EditorScrollAnchor | null>(null);
+    const [pendingEditorAnchor, setPendingEditorAnchor] = useState<EditorScrollAnchor | null>(null);
+    const [pendingViewerAnchor, setPendingViewerAnchor] = useState<EditorScrollAnchor | null>(null);
+    const [viewerScrollReady, setViewerScrollReady] = useState(true);
     const handleSyncingChange = useCallback((syncing: boolean) => {
         isSyncingDocRef.current = syncing;
     }, []);
@@ -142,6 +149,18 @@ export default function EditorScreen() {
     const savedWordCount = useMemo(() => countWords(content), [content]);
     const wordCount = liveWordCount ?? savedWordCount;
 
+    useEffect(() => {
+        if (isEditing || viewerScrollReady) return;
+        const timer = setTimeout(() => setViewerScrollReady(true), 200);
+        return () => clearTimeout(timer);
+    }, [isEditing, viewerScrollReady]);
+
+    const enterViewerWithAnchor = useCallback((anchor: EditorScrollAnchor | null) => {
+        setPendingViewerAnchor(anchor);
+        setViewerScrollReady(!anchor || anchor.blockIndex < 0);
+        setIsEditing(false);
+    }, []);
+
     // Leaving edit mode keeps the note open and shows the reader. Only a brand
     // new entry (which has no reader state) pops the screen.
     const exitEditMode = useCallback(() => {
@@ -154,8 +173,8 @@ export default function EditorScreen() {
         setImageSelection(null);
         setImageActionTrigger(null);
         setImageToolsPinned(false);
-        setIsEditing(false);
-    }, [originalContent, originalTitle]);
+        enterViewerWithAnchor(editorScrollAnchorRef.current);
+    }, [originalContent, originalTitle, enterViewerWithAnchor]);
 
     // Hardware back mirrors the header button: discard prompt, then return to
     // the reader instead of closing the note.
@@ -299,7 +318,7 @@ export default function EditorScreen() {
             // bug), and saving that view would silently drop the newer text.
             setEditorHtml(markdownToHtml(markdown));
             setHasChanges(false);
-            setIsEditing(false);
+            enterViewerWithAnchor(editorScrollAnchorRef.current);
             setLastUpdated(new Date());
             setImageSelection(null);
             Keyboard.dismiss();
@@ -484,6 +503,17 @@ export default function EditorScreen() {
                 ) : (
                     <ScalePressable
                         onPress={() => {
+                            const localY = Math.max(0, viewerScrollYRef.current - 32);
+                            const anchor = viewerScrollYRef.current <= 2
+                                ? { blockIndex: -1, ratio: 0 }
+                                : (markdownTextRef.current?.getScrollAnchor(localY) ?? null);
+                            setPendingEditorAnchor(anchor);
+                            editorScrollAnchorRef.current = anchor;
+                            if (anchor) {
+                                editor.webviewRef.current?.injectJavaScript(
+                                    `(function(){ if (window.melnoteScrollToAnchor) window.melnoteScrollToAnchor(${anchor.blockIndex}, ${anchor.ratio}); })(); true;`
+                                );
+                            }
                             setIsEditing(true);
                             setSessionToken(t => t + 1);
                             setHasChanges(false);
@@ -503,7 +533,7 @@ export default function EditorScreen() {
 
     return (
         <ThemedView style={styles.container}>
-            <Animated.View style={[{ flex: 1 }, keyboardPadStyle]}>
+            <View style={[{ flex: 1 }, keyboardPadStyle]}>
             <Stack.Screen options={{ headerShown: false }} />
 
             {renderHeader()}
@@ -537,6 +567,10 @@ export default function EditorScreen() {
                                 onImageSelectionChange={handleImageSelectionChange}
                                 onImageAction={handleImageAction}
                                 onSyncingChange={handleSyncingChange}
+                                onScrollAnchorChange={(anchor) => {
+                                    editorScrollAnchorRef.current = anchor;
+                                }}
+                                initialScrollAnchor={pendingEditorAnchor}
                             />
                         </View>
                     )}
@@ -553,15 +587,27 @@ export default function EditorScreen() {
                             importantForAccessibility={isEditing ? 'no-hide-descendants' : 'auto'}
                         >
                             <ScrollView
-                                style={{ flex: 1 }}
+                                ref={viewerScrollRef}
+                                style={{ flex: 1, opacity: viewerScrollReady ? 1 : 0 }}
                                 contentContainerStyle={[styles.scrollContent, { paddingTop: 32 }]}
                                 showsVerticalScrollIndicator={false}
+                                scrollEventThrottle={16}
+                                onScroll={(e) => {
+                                    viewerScrollYRef.current = e.nativeEvent.contentOffset.y;
+                                }}
                             >
                                 <View style={styles.viewContent}>
                                     <MarkdownText
+                                        ref={markdownTextRef}
                                         content={content}
                                         paddingHorizontal={20}
                                         onContentChange={handleReaderContentChange}
+                                        restoreAnchor={pendingViewerAnchor}
+                                        onRestoreOffset={(localY) => {
+                                            const y = localY <= 2 ? 0 : localY + 32;
+                                            viewerScrollRef.current?.scrollTo({ y, animated: false });
+                                            requestAnimationFrame(() => setViewerScrollReady(true));
+                                        }}
                                         style={{
                                             fontSize: settings.editorFontSize || 16,
                                             lineHeight: Math.round((settings.editorFontSize || 16) * 1.5)
@@ -583,13 +629,6 @@ export default function EditorScreen() {
                         onDeselect={handleImageDeselect}
                         onSheetOpenChange={setImageToolsPinned}
                     />
-                ) : isEditing ? (
-                    <Animated.View
-                        style={[{ overflow: 'hidden' }, toolbarFadeStyle]}
-                        pointerEvents={isKeyboardVisible || imageSheetOpen ? 'auto' : 'none'}
-                    >
-                        <EditorToolbar editor={editor} onSheetOpenChange={setImageSheetOpen} />
-                    </Animated.View>
                 ) : null}
             </View>
 
@@ -612,7 +651,15 @@ export default function EditorScreen() {
                     if (cb) cb();
                 }}
             />
-            </Animated.View>
+            </View>
+            {isEditing && !(shownImageSelection && (imageSelection?.active || imageToolsPinned)) && (
+                <Animated.View
+                    style={[styles.floatingToolbar, toolbarFadeStyle]}
+                    pointerEvents={isKeyboardVisible || imageSheetOpen ? 'auto' : 'none'}
+                >
+                    <EditorToolbar editor={editor} onSheetOpenChange={setImageSheetOpen} />
+                </Animated.View>
+            )}
         </ThemedView>
     );
 }
@@ -620,6 +667,13 @@ export default function EditorScreen() {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
+    },
+    floatingToolbar: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 0,
+        zIndex: 10,
     },
     iconButton: {
         width: 36,

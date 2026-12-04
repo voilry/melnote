@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PixelRatio, View, StyleSheet, Keyboard } from 'react-native';
+import { PixelRatio, View, StyleSheet, Keyboard, Platform } from 'react-native';
 import { RichText, type EditorBridge } from '@10play/tentap-editor';
 import { useAppTheme } from '../../hooks/useAppTheme';
 import { escapedMentionPatterns } from '../../utils/mentions';
@@ -7,6 +7,14 @@ import { IMAGE_TOOLS_JS } from './imageToolsScript';
 import { imageSelectionFromMessage, type ImageSelection } from '../../utils/imageSelection';
 import { logError } from '../../utils/errorLog';
 import { FIGTREE_FONT_CSS } from '../../constants/figtreeFonts';
+import { MONO_FONT_CSS } from '../../constants/monoFonts';
+
+export interface EditorScrollAnchor {
+    /** -1 means top of screen (above body blocks); >= 0 is flattened block index. */
+    blockIndex: number;
+    /** Fractional offset within the block (0..1). */
+    ratio: number;
+}
 
 interface RichEditorProps {
     editor: EditorBridge;
@@ -64,6 +72,10 @@ interface RichEditorProps {
     mentionNames?: string[];
     /** Fires true while expectedDoc is being applied, and false once settled. */
     onSyncingChange?: (syncing: boolean) => void;
+    /** Fires with the current editor block scroll anchor on scroll. */
+    onScrollAnchorChange?: (anchor: EditorScrollAnchor) => void;
+    /** Scroll anchor to restore when doc sync completes. */
+    initialScrollAnchor?: EditorScrollAnchor | null;
 }
 
 export const RichEditor: React.FC<RichEditorProps> = ({
@@ -88,6 +100,8 @@ export const RichEditor: React.FC<RichEditorProps> = ({
     onImageSelectionChange,
     onImageAction,
     onSyncingChange,
+    onScrollAnchorChange,
+    initialScrollAnchor,
 }) => {
     const { colors, theme } = useAppTheme();
 
@@ -135,7 +149,7 @@ export const RichEditor: React.FC<RichEditorProps> = ({
             -webkit-text-size-adjust: 100% !important;
             text-size-adjust: 100% !important;
             -webkit-font-smoothing: antialiased;
-            word-break: break-word !important;
+            word-break: normal !important;
             overflow-wrap: break-word !important;
             /* Fix #4: Android IME / Enter-key composition bug */
             -webkit-user-select: text !important;
@@ -147,12 +161,12 @@ export const RichEditor: React.FC<RichEditorProps> = ({
             max-width: 100% !important;
             box-sizing: border-box !important;
             min-height: 100% !important;
-            padding: ${topPadding}px ${horizontalPadding}px ${bottomPadding}px ${horizontalPadding}px !important;
+            padding: ${topPadding}px ${Math.max(0, horizontalPadding - 2)}px ${bottomPadding}px ${horizontalPadding}px !important;
             outline: none !important;
             background-color: ${bgColor} !important;
             color: ${textColor} !important;
             overflow-x: hidden !important;
-            word-break: break-word !important;
+            word-break: normal !important;
             overflow-wrap: break-word !important;
             /* Fix #5: Theme caret color */
             caret-color: ${tintColor} !important;
@@ -317,14 +331,15 @@ export const RichEditor: React.FC<RichEditorProps> = ({
             opacity: 0.6 !important;
         }
 
-        /* === INLINE CODE — mirrors MarkdownText inlineCode: Menlo 14px, px6, r6 === */
+        /* === INLINE CODE — mirrors MarkdownText inlineCode: JetBrainsMono 12px === */
         code {
             background-color: ${surfaceColor} !important;
             color: ${tintColor} !important;
-            padding: 1px 6px 0 6px !important;
-            border-radius: 6px !important;
-            font-family: Menlo, Monaco, Consolas, monospace !important;
-            font-size: ${fs(14)}px !important;
+            padding: 4px 6px !important;
+            border-radius: 0 !important;
+            font-family: 'JetBrainsMono', monospace !important;
+            font-size: ${fs(12)}px !important;
+            letter-spacing: 0 !important;
         }
 
         strong, b { font-weight: 700 !important; font-family: 'Figtree', -apple-system, sans-serif !important; }
@@ -791,11 +806,9 @@ export const RichEditor: React.FC<RichEditorProps> = ({
                 var r = sel.getRangeAt(0).getBoundingClientRect();
                 if (!r || (r.width === 0 && r.height === 0)) return 0;
                 var vh = currentVh();
-                if (vh > baseVh) baseVh = vh;               // grew back: keyboard closed / layout relaxed
-                var kb = Math.max(0, Math.min(baseVh - vh, baseVh * 0.8));
                 var topLimit = 12;
-                var bottomLimit = vh - 92 - kb;         // 92 ≈ toolbar + comfortable headroom (caret rests higher)
-                if (bottomLimit <= topLimit + 40) bottomLimit = vh - 40;
+                // The WebView container is already resized above the keyboard and toolbar.
+                var bottomLimit = Math.max(topLimit + 40, vh - 36);
                 if (r.top < topLimit) return r.top - topLimit;
                 if (r.bottom > bottomLimit) return r.bottom - bottomLimit;
                 return 0;
@@ -830,6 +843,7 @@ export const RichEditor: React.FC<RichEditorProps> = ({
 
             function scrollCaretIntoView() {
                 try {
+                    if (Date.now() < userScrollUntil) return;
                     var dy = caretOffsetNeeded();
                     if (dy > 4 || dy < -4) {
                         dy = Math.ceil(dy);
@@ -875,37 +889,15 @@ export const RichEditor: React.FC<RichEditorProps> = ({
                 setTimeout(scrollCaretIntoView, 700);
             }
 
-            // Persistence watchdog: corrects PERSISTENT caret violations while
-            // an editable is focused (two consecutive out-of-band ticks).
-            //
-            // USER-SCROLL RESPECT (Android ignores WebView scrollEnabled, so
-            // gestures are real): any touch pauses enforcement for a grace
-            // window — reading around while the keyboard is up must never be
-            // fought. Editing naturally re-anchors via selectionchange.
+            // Pause caret auto-scroll while the user is touching/scrolling so
+            // reading around with the keyboard up never fights or shakes.
             var userScrollUntil = 0;
             function markUserScroll() {
-                userScrollUntil = Date.now() + 1400;
+                userScrollUntil = Date.now() + 1800;
             }
             document.addEventListener('touchstart', markUserScroll, { passive: true });
             document.addEventListener('touchmove', markUserScroll, { passive: true });
-
-            var outTicks = 0;
-            setInterval(function () {
-                try {
-                    if (!editingFocused()) { outTicks = 0; return; }
-                    if (Date.now() < userScrollUntil) { outTicks = 0; return; }
-                    var dy = caretOffsetNeeded();
-                    if (dy !== 0) {
-                        outTicks++;
-                        if (outTicks >= 2) {
-                            scrollCaretIntoView();
-                            outTicks = 0;
-                        }
-                    } else {
-                        outTicks = 0;
-                    }
-                } catch (_e) {}
-            }, 150);
+            window.addEventListener('scroll', markUserScroll, { capture: true, passive: true });
 
             document.addEventListener('selectionchange', function () {
                 scheduleMention();
@@ -915,6 +907,115 @@ export const RichEditor: React.FC<RichEditorProps> = ({
                 window.visualViewport.addEventListener('resize', scheduleScrollBurst);
             }
             window.addEventListener('resize', scheduleScrollBurst);
+
+            // ---- block-level scroll anchor sync ----------------------------
+            function getEditorBlocks(pm) {
+                var blocks = [];
+                if (!pm) return blocks;
+                var children = pm.children;
+                for (var i = 0; i < children.length; i++) {
+                    var child = children[i];
+                    var tag = child.tagName;
+                    if (tag === 'UL' || tag === 'OL') {
+                        var items = child.children;
+                        for (var j = 0; j < items.length; j++) {
+                            blocks.push(items[j]);
+                        }
+                    } else if (tag === 'BLOCKQUOTE') {
+                        var bqChildren = child.children;
+                        if (bqChildren.length > 0) {
+                            for (var k = 0; k < bqChildren.length; k++) {
+                                blocks.push(bqChildren[k]);
+                            }
+                        } else {
+                            blocks.push(child);
+                        }
+                    } else {
+                        blocks.push(child);
+                    }
+                }
+                return blocks;
+            }
+
+            function findMainScroller() {
+                var pm = document.querySelector('.ProseMirror');
+                var el = pm ? pm.parentElement : null;
+                while (el && el !== document.body && el !== document.documentElement) {
+                    try {
+                        var ov = getComputedStyle(el).overflowY;
+                        if ((ov === 'auto' || ov === 'scroll') && el.scrollHeight > el.clientHeight + 2) {
+                            return el;
+                        }
+                    } catch (_e) {}
+                    el = el.parentElement;
+                }
+                return document.scrollingElement || document.documentElement;
+            }
+
+            function computeScrollAnchor() {
+                var pm = document.querySelector('.ProseMirror');
+                var scroller = findMainScroller();
+                if (!pm || !scroller) return null;
+                var scrollTop = scroller.scrollTop || 0;
+                if (scrollTop <= 2) return { blockIndex: -1, ratio: 0 };
+                var blocks = getEditorBlocks(pm);
+                if (!blocks.length) return { blockIndex: -1, ratio: 0 };
+                var isRoot = scroller === document.scrollingElement || scroller === document.documentElement || scroller === document.body;
+                var viewportTop = isRoot ? 0 : scroller.getBoundingClientRect().top;
+                var chosenIndex = 0;
+                var chosenRatio = 0;
+                for (var i = 0; i < blocks.length; i++) {
+                    var r = blocks[i].getBoundingClientRect();
+                    var relTop = r.top - viewportTop;
+                    var relBottom = r.bottom - viewportTop;
+                    if (relBottom > 2) {
+                        chosenIndex = i;
+                        var h = r.height || 1;
+                        chosenRatio = Math.max(0, Math.min(1, -relTop / h));
+                        break;
+                    }
+                    chosenIndex = i;
+                    chosenRatio = 0;
+                }
+                return { blockIndex: chosenIndex, ratio: chosenRatio };
+            }
+
+            var anchorTimer = null;
+            function reportScrollAnchorNow() {
+                var anchor = computeScrollAnchor();
+                if (anchor) postMsg({ type: 'melnote-scroll-anchor', value: anchor });
+            }
+            function reportScrollAnchor() {
+                if (anchorTimer) clearTimeout(anchorTimer);
+                anchorTimer = setTimeout(function () {
+                    anchorTimer = null;
+                    reportScrollAnchorNow();
+                }, 60);
+            }
+            window.addEventListener('scroll', reportScrollAnchor, { capture: true, passive: true });
+            window.addEventListener('touchend', function () { setTimeout(reportScrollAnchorNow, 80); }, { passive: true });
+            window.melnoteReportScrollAnchor = reportScrollAnchorNow;
+
+            window.melnoteScrollToAnchor = function (blockIndex, ratio) {
+                try {
+                    var scroller = findMainScroller();
+                    if (!scroller) return;
+                    if (blockIndex < 0) {
+                        scroller.scrollTop = 0;
+                        return;
+                    }
+                    var pm = document.querySelector('.ProseMirror');
+                    var blocks = getEditorBlocks(pm);
+                    if (!blocks.length) return;
+                    var idx = Math.max(0, Math.min(blocks.length - 1, blockIndex));
+                    var el = blocks[idx];
+                    var isRoot = scroller === document.scrollingElement || scroller === document.documentElement || scroller === document.body;
+                    var scrollerTop = isRoot ? 0 : scroller.getBoundingClientRect().top;
+                    var r = el.getBoundingClientRect();
+                    var targetTop = scroller.scrollTop + (r.top - scrollerTop) + (Math.max(0, Math.min(1, ratio || 0)) * (r.height || 0));
+                    scroller.scrollTop = Math.max(0, targetTop);
+                } catch (_e) {}
+            };
 
             function ensureDate(pm) {
                 if (!DATE_TEXT || document.querySelector('.melnote-journal-date')) return;
@@ -1292,9 +1393,14 @@ export const RichEditor: React.FC<RichEditorProps> = ({
             } else if (msg.type === 'melnote-image-action' && onImageAction) {
                 Keyboard.dismiss();
                 onImageAction((msg as any).action);
+            } else if (msg.type === 'melnote-scroll-anchor' && onScrollAnchorChange) {
+                const v = msg.value as { blockIndex?: unknown; ratio?: unknown } | undefined;
+                if (v && typeof v.blockIndex === 'number' && typeof v.ratio === 'number') {
+                    onScrollAnchorChange({ blockIndex: v.blockIndex, ratio: v.ratio });
+                }
             }
         } catch (_err) { /* non-JSON messages are not ours */ }
-    }, [onTitleChange, onTitleFocusChange, onMentionQuery, onImageSelectionChange, onImageAction]);
+    }, [onTitleChange, onTitleFocusChange, onMentionQuery, onImageSelectionChange, onImageAction, onScrollAnchorChange]);
 
     // Stream mention patterns for the editor-side @Name highlighter. Names are
     // regex-escaped RN-side (the injected script is a template literal, so the
@@ -1400,6 +1506,9 @@ export const RichEditor: React.FC<RichEditorProps> = ({
     // writing...") before its real text arrives.
     const [docReady, setDocReady] = useState(expectedDoc == null);
 
+    const initialScrollAnchorRef = useRef(initialScrollAnchor);
+    initialScrollAnchorRef.current = initialScrollAnchor;
+
     const syncSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     useEffect(() => () => {
         if (syncSettleTimerRef.current) clearTimeout(syncSettleTimerRef.current);
@@ -1472,6 +1581,14 @@ export const RichEditor: React.FC<RichEditorProps> = ({
 
             setDocReady(true);
             syncInFlightRef.current = false;
+            const anchor = initialScrollAnchorRef.current;
+            if (anchor) {
+                setTimeout(() => {
+                    editor.webviewRef.current?.injectJavaScript(
+                        `(function(){ if (window.melnoteScrollToAnchor) window.melnoteScrollToAnchor(${anchor.blockIndex}, ${anchor.ratio}); })(); true;`
+                    );
+                }, 50);
+            }
         })();
     }, [editor, onSyncingChange]);
 
@@ -1495,6 +1612,7 @@ export const RichEditor: React.FC<RichEditorProps> = ({
     const handleLoad = useCallback(() => {
         if (!editor) return;
         editor.injectCSS(FIGTREE_FONT_CSS, 'melnote-fonts');
+        editor.injectCSS(MONO_FONT_CSS, 'melnote-mono-font');
         editor.injectCSS(resolvedCSS, 'melnote-theme');
         // Re-seed the @mention payload BEFORE enhanceJS boots. The page just
         // navigated (a fresh load or iOS's second navigation), so anything the
@@ -1513,6 +1631,7 @@ export const RichEditor: React.FC<RichEditorProps> = ({
 
     useEffect(() => {
         editor?.injectCSS(FIGTREE_FONT_CSS, 'melnote-fonts');
+        editor?.injectCSS(MONO_FONT_CSS, 'melnote-mono-font');
     }, [editor]);
 
     useEffect(() => {

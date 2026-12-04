@@ -182,6 +182,8 @@ export function markdownToHtml(markdown: string): string {
         let inOrderedList = false;
         let inTaskList = false;
         let inBlockquote = false;
+        let inCodeBlock = false;
+        let codeBlockLines: string[] = [];
 
         const closeLists = () => {
             if (inBulletList) {
@@ -216,6 +218,28 @@ export function markdownToHtml(markdown: string): string {
         for (let i = 0; i < lines.length; i++) {
             const rawLine = lines[i];
             const trimmed = rawLine.trim();
+
+            if (trimmed.startsWith('```')) {
+                if (!inCodeBlock) {
+                    closeLists();
+                    inCodeBlock = true;
+                    codeBlockLines = [];
+                } else {
+                    const escaped = codeBlockLines
+                        .join('\n')
+                        .replace(/&/g, '&amp;')
+                        .replace(/</g, '&lt;')
+                        .replace(/>/g, '&gt;');
+                    htmlLines.push(`<pre><code>${escaped}</code></pre>`);
+                    inCodeBlock = false;
+                    codeBlockLines = [];
+                }
+                continue;
+            }
+            if (inCodeBlock) {
+                codeBlockLines.push(rawLine);
+                continue;
+            }
 
             if (!trimmed) {
                 closeLists();
@@ -346,6 +370,14 @@ export function markdownToHtml(markdown: string): string {
             htmlLines.push(`<p>${convertInline(rawLine)}</p>`);
         }
 
+        if (inCodeBlock) {
+            const escaped = codeBlockLines
+                .join('\n')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+            htmlLines.push(`<pre><code>${escaped}</code></pre>`);
+        }
         closeLists();
         return htmlLines.join('') || '<p></p>';
     } catch (error) {
@@ -494,6 +526,12 @@ export function htmlToMarkdown(html: string): string {
     // Regular paragraphs → content + double newline
     md = md.replace(/<p[^>]*>([\s\S]*?)<\/p>/gi, '$1\n\n');
     md = md.replace(/<br\s*\/?>/gi, '\n');
+
+    // Fenced code blocks (<pre><code>...</code></pre>) — must run before inline <code>
+    md = md.replace(/<pre[^>]*>\s*<code[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_m, inner) => {
+        const clean = inner.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '');
+        return `\n\n\`\`\`\n${clean}\n\`\`\`\n\n`;
+    });
 
     // Inline marks
     md = md.replace(/<strong[^>]*>([\s\S]*?)<\/strong>/gi, '**$1**');

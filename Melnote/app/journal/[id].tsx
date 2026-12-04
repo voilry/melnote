@@ -12,14 +12,14 @@ import { useAppTheme } from '../../hooks/useAppTheme';
 import { useSettings } from '../../store/SettingsContext';
 import { CaretLeft as ChevronLeft, Pencil as Edit3, Check, UserPlus, Trash as Trash2, DotsThreeVertical as MoreVertical, ShareNetwork as ShareIcon, X } from '@/components/ui/Icon';
 import { Avatar } from '../../components/ui/Avatar';
-import { MarkdownText } from '../../components/ui/MarkdownText';
+import { MarkdownText, type MarkdownTextHandle } from '../../components/ui/MarkdownText';
 import { DeleteModal } from '../../components/ui/DeleteModal';
 import { AlertModal } from '../../components/ui/AlertModal';
 import { EditorToolbar } from '../../components/ui/EditorToolbar';
 import { ImageToolbar, type ImageAttrUpdate, type ImageSelection } from '../../components/ui/ImageToolbar';
 import { ScreenHeader } from '../../components/ui/ScreenHeader';
 import { ScalePressable } from '../../components/ui/ScalePressable';
-import { RichEditor } from '../../components/ui/RichEditor';
+import { RichEditor, type EditorScrollAnchor } from '../../components/ui/RichEditor';
 import { MentionSuggestionBar, type MentionPerson } from '../../components/ui/MentionSuggestionBar';
 import { PersonRepository } from '../../db/repositories/PersonRepository';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -164,6 +164,13 @@ export default function JournalEditorScreen() {
     const [alertConfig, setAlertConfig] = useState<{ visible: boolean, title: string, description: string, type: 'success' | 'error' | 'info' | 'warning', onClose?: () => void } | null>(null);
 
     const scrollViewRef = useRef<ScrollView>(null);
+    const viewerScrollYRef = useRef(0);
+    const viewerTextYRef = useRef(0);
+    const markdownTextRef = useRef<MarkdownTextHandle>(null);
+    const editorScrollAnchorRef = useRef<EditorScrollAnchor | null>(null);
+    const [pendingEditorAnchor, setPendingEditorAnchor] = useState<EditorScrollAnchor | null>(null);
+    const [pendingViewerAnchor, setPendingViewerAnchor] = useState<EditorScrollAnchor | null>(null);
+    const [viewerScrollReady, setViewerScrollReady] = useState(true);
 
     const editor = useEditorBridge({
         // New journals focus the injected TITLE header instead of the body
@@ -199,11 +206,23 @@ export default function JournalEditorScreen() {
         return hasChanges;
     }, [id, hasChanges]);
 
+    useEffect(() => {
+        if (isEditing || viewerScrollReady) return;
+        const timer = setTimeout(() => setViewerScrollReady(true), 200);
+        return () => clearTimeout(timer);
+    }, [isEditing, viewerScrollReady]);
+
+    const enterViewerWithAnchor = useCallback((anchor: EditorScrollAnchor | null) => {
+        setPendingViewerAnchor(anchor);
+        setViewerScrollReady(!anchor || anchor.blockIndex < 0);
+        setIsEditing(false);
+    }, []);
+
     // Leaving edit mode keeps the entry open and shows the reader again.
     // Shared by the header button, hardware back, and discard confirmation.
     const exitEditMode = useCallback(() => {
         Keyboard.dismiss();
-        setIsEditing(false);
+        enterViewerWithAnchor(editorScrollAnchorRef.current);
         setTitleFocused(false);
         setMentionQuery(null);
         setImageSelection(null);
@@ -391,11 +410,12 @@ export default function JournalEditorScreen() {
             setEditorHtml(markdownToHtml(markdown));
             setHasChanges(false);
             setImageSelection(null);
+            Keyboard.dismiss();
 
             if (id === 'new') {
                 router.replace(`/journal/${savedId}` as any);
             } else {
-                setIsEditing(false);
+                enterViewerWithAnchor(editorScrollAnchorRef.current);
                 const updated = await JournalRepository.getById(savedId);
                 if (updated) {
                     setJournal(updated);
@@ -515,7 +535,7 @@ export default function JournalEditorScreen() {
 
     return (
         <ThemedView style={styles.container}>
-            <Animated.View style={[{ flex: 1 }, keyboardPadStyle]}>
+            <View style={[{ flex: 1 }, keyboardPadStyle]}>
             <Stack.Screen options={{ headerShown: false }} />
 
             <ScreenHeader
@@ -546,6 +566,17 @@ export default function JournalEditorScreen() {
                             <>
                                 <ScalePressable
                                     onPress={() => {
+                                        const localY = Math.max(0, viewerScrollYRef.current - viewerTextYRef.current);
+                                        const anchor = viewerScrollYRef.current <= 2
+                                            ? { blockIndex: -1, ratio: 0 }
+                                            : (markdownTextRef.current?.getScrollAnchor(localY) ?? null);
+                                        setPendingEditorAnchor(anchor);
+                                        editorScrollAnchorRef.current = anchor;
+                                        if (anchor) {
+                                            editor.webviewRef.current?.injectJavaScript(
+                                                `(function(){ if (window.melnoteScrollToAnchor) window.melnoteScrollToAnchor(${anchor.blockIndex}, ${anchor.ratio}); })(); true;`
+                                            );
+                                        }
                                         setIsEditing(true);
                                         setSessionToken(t => t + 1);
                                         setHasChanges(false);
@@ -635,6 +666,10 @@ export default function JournalEditorScreen() {
                                 onImageSelectionChange={handleImageSelectionChange}
                                 onImageAction={handleImageAction}
                                 onSyncingChange={handleSyncingChange}
+                                onScrollAnchorChange={(anchor) => {
+                                    editorScrollAnchorRef.current = anchor;
+                                }}
+                                initialScrollAnchor={pendingEditorAnchor}
                             />
                         </View>
                     )}
@@ -652,26 +687,42 @@ export default function JournalEditorScreen() {
                         >
                             <ScrollView
                                 ref={scrollViewRef}
-                                style={styles.scrollView}
+                                style={[styles.scrollView, { opacity: viewerScrollReady ? 1 : 0 }]}
                                 contentContainerStyle={[
                                     styles.content,
                                     { paddingHorizontal: journalPadding }
                                 ]}
                                 showsVerticalScrollIndicator={false}
+                                scrollEventThrottle={16}
+                                onScroll={(e) => {
+                                    viewerScrollYRef.current = e.nativeEvent.contentOffset.y;
+                                }}
                             >
                                 <ThemedText type="tiny" style={styles.fullDate}>{formattedDate}</ThemedText>
 
                                 {journal.title ? (
                                     <ThemedText type="display" style={styles.viewerTitle}>{journal.title}</ThemedText>
                                 ) : null}
-                                <View style={styles.viewerText}>
+                                <View
+                                    style={styles.viewerText}
+                                    onLayout={(e) => {
+                                        viewerTextYRef.current = e.nativeEvent.layout.y;
+                                    }}
+                                >
                                     {/* paddingHorizontal=0 matches RichEditor's horizontalPadding={0};
                                         the ScrollView's contentContainerStyle provides the outer padding. */}
                                     <MarkdownText
+                                        ref={markdownTextRef}
                                         content={content}
                                         paddingHorizontal={0}
                                         onContentChange={handleReaderContentChange}
                                         mentionNames={mentionNames}
+                                        restoreAnchor={pendingViewerAnchor}
+                                        onRestoreOffset={(localY) => {
+                                            const y = localY <= 2 ? 0 : viewerTextYRef.current + localY;
+                                            scrollViewRef.current?.scrollTo({ y, animated: false });
+                                            requestAnimationFrame(() => setViewerScrollReady(true));
+                                        }}
                                         style={{
                                             fontSize: journalFontSize || 16,
                                             lineHeight: Math.round((journalFontSize || 16) * 1.6)
@@ -797,13 +848,6 @@ export default function JournalEditorScreen() {
                         onDeselect={handleImageDeselect}
                         onSheetOpenChange={setImageToolsPinned}
                     />
-                ) : isEditing ? (
-                    <Animated.View
-                        style={[{ overflow: 'hidden' }, toolbarFadeStyle]}
-                        pointerEvents={(isKeyboardVisible || imageSheetOpen) && !titleFocused ? 'auto' : 'none'}
-                    >
-                        <EditorToolbar editor={editor} onSheetOpenChange={setImageSheetOpen} />
-                    </Animated.View>
                 ) : null}
             </View>
 
@@ -882,13 +926,28 @@ export default function JournalEditorScreen() {
                 }}
                 actionLabel="Discard"
             />
-            </Animated.View>
+            </View>
+            {isEditing && !titleFocused && !(shownImageSelection && (imageSelection?.active || imageToolsPinned)) && (
+                <Animated.View
+                    style={[styles.floatingToolbar, toolbarFadeStyle]}
+                    pointerEvents={isKeyboardVisible || imageSheetOpen ? 'auto' : 'none'}
+                >
+                    <EditorToolbar editor={editor} onSheetOpenChange={setImageSheetOpen} />
+                </Animated.View>
+            )}
         </ThemedView>
     );
 }
 
 const styles = StyleSheet.create({
     container: { flex: 1 },
+    floatingToolbar: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 0,
+        zIndex: 10,
+    },
     headerButton: {
         width: 36,
         height: 36,

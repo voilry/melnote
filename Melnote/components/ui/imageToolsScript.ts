@@ -113,7 +113,7 @@ export const IMAGE_TOOLS_JS = `
       '.melnote-btn.delete { color:#ff453a; }',
       '.melnote-btn.done { color:#30d158; }',
       '.melnote-sep { width:1px; height:17px; background:rgba(255,255,255,0.16); margin:0 2px; }',
-      '.melnote-editor-caption { position:absolute; pointer-events:none !important; box-sizing:border-box; font:italic 13px/18px -apple-system, BlinkMacSystemFont, Figtree, Roboto, sans-serif; padding:2px 4px; white-space:normal; overflow-wrap:break-word; word-break:break-word; user-select:none; -webkit-user-select:none; color:var(--melnote-secondary, #8e8e93); z-index:2147483641; }'
+      '.melnote-editor-caption { position:absolute; pointer-events:none !important; box-sizing:border-box; font:italic 13px/18px -apple-system, BlinkMacSystemFont, Figtree, Roboto, sans-serif; padding:2px 4px; white-space:normal; overflow-wrap:break-word; word-break:break-word; user-select:none; -webkit-user-select:none; color:var(--melnote-secondary, #8e8e93); opacity:0.75; z-index:2147483641; }'
     ].join('\\n');
     document.head.appendChild(style);
   }
@@ -1050,8 +1050,6 @@ export const IMAGE_TOOLS_JS = `
     }, { passive: false });
     window.addEventListener('scroll', function () {
       positionOverlay();
-      var ed2 = getEditor();
-      if (ed2) updateCaptions(ed2);
     }, true);
     window.addEventListener('resize', function () {
       positionOverlay();

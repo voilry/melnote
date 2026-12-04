@@ -1,7 +1,6 @@
-import { useEffect } from 'react';
-import { AppState, Keyboard, Platform } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, Keyboard, Platform, type KeyboardEvent } from 'react-native';
 import {
-    useAnimatedReaction,
     useAnimatedStyle,
     useSharedValue,
 } from 'react-native-reanimated';
@@ -18,12 +17,15 @@ interface UseKeyboardPaddingOptions {
 }
 
 /**
- * Tracks keyboard padding and toolbar visibility for rich-editor screens.
+ * Tracks keyboard padding and toolbar animation for rich-editor screens.
  *
- * Resets the keyboard inset whenever the keyboard is actually dismissed
- * (including while a native Modal or external picker Activity was in front),
- * preventing stale `keyboardHeightSV` values from leaving a keyboard-sized
- * empty gap on keyboards that do not auto-reopen on refocus.
+ * `keyboardPadStyle` uses plain React state (`paddingBottom`) rather than an
+ * animated Reanimated layout style so Yoga's shadow tree never retains a stale
+ * keyboard padding after a modal or external activity dismisses the IME.
+ *
+ * `toolbarFadeStyle` animates only `opacity` and `transform` (`translateY`) on
+ * the UI thread, preserving the smooth slide-with-keyboard animation without
+ * triggering layout passes.
  */
 export function useKeyboardPadding({
     isEditing,
@@ -33,75 +35,92 @@ export function useKeyboardPadding({
 }: UseKeyboardPaddingOptions) {
     const { height: keyboardHeightSV, progress: keyboardProgressSV } = useReanimatedKeyboardAnimation();
     const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
-    const kbForceClosedSV = useSharedValue(false);
+    const kbForceClosedSV = useSharedValue(!Keyboard.isVisible());
+    const [kbPad, setKbPad] = useState(() => 0);
+    const kbPadRef = useRef(0);
 
-    // Re-enable animated keyboard tracking as soon as a new keyboard-open
-    // animation begins.
-    useAnimatedReaction(
-        () => keyboardHeightSV.value,
-        (curr, prev) => {
-            if (prev !== null && curr < prev - 1) {
-                kbForceClosedSV.value = false;
-            }
+    const setPad = useCallback((next: number) => {
+        const clamped = Math.max(0, Math.round(next));
+        if (kbPadRef.current !== clamped) {
+            kbPadRef.current = clamped;
+            setKbPad(clamped);
         }
-    );
+    }, []);
 
     useEffect(() => {
-        const showSub = Keyboard.addListener('keyboardDidShow', () => {
+        const onShow = (e?: KeyboardEvent) => {
             kbForceClosedSV.value = false;
-        });
-        const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+            const h = e?.endCoordinates?.height ?? 0;
+            if (h > 0) setPad(h);
+        };
+        const onHide = () => {
             kbForceClosedSV.value = true;
+            setPad(0);
+        };
+
+        const willShowSub = Platform.OS === 'ios' ? Keyboard.addListener('keyboardWillShow', onShow) : null;
+        const didShowSub = Keyboard.addListener('keyboardDidShow', (e) => {
+            if (Platform.OS === 'android' && !Keyboard.isVisible()) return;
+            onShow(e);
         });
+        const willHideSub = Platform.OS === 'ios' ? Keyboard.addListener('keyboardWillHide', onHide) : null;
+        const didHideSub = Keyboard.addListener('keyboardDidHide', onHide);
         const appStateSub = AppState.addEventListener('change', (nextState) => {
             if (nextState === 'active' && !Keyboard.isVisible()) {
-                kbForceClosedSV.value = true;
+                onHide();
             }
         });
+
         return () => {
-            showSub.remove();
-            hideSub.remove();
+            willShowSub?.remove();
+            didShowSub.remove();
+            willHideSub?.remove();
+            didHideSub.remove();
             appStateSub.remove();
         };
-    }, [kbForceClosedSV]);
+    }, [kbForceClosedSV, setPad]);
 
     useEffect(() => {
-        if (isKeyboardVisible) {
+        if (isKeyboardVisible && Keyboard.isVisible()) {
             kbForceClosedSV.value = false;
         } else if (!Keyboard.isVisible()) {
             kbForceClosedSV.value = true;
+            setPad(0);
         }
-    }, [isKeyboardVisible, kbForceClosedSV]);
+    }, [isKeyboardVisible, kbForceClosedSV, setPad]);
 
     useEffect(() => {
         if (imageSheetOpen) return;
-        if (!Keyboard.isVisible()) {
-            kbForceClosedSV.value = true;
-        }
-        const timer = setTimeout(() => {
+        const syncAfterSheet = () => {
             if (!Keyboard.isVisible()) {
                 kbForceClosedSV.value = true;
+                setPad(0);
             }
-        }, 180);
-        return () => clearTimeout(timer);
-    }, [imageSheetOpen, kbForceClosedSV]);
-
-    const keyboardPadStyle = useAnimatedStyle(() => {
-        const kbHeight = kbForceClosedSV.value ? 0 : -keyboardHeightSV.value;
-        return {
-            paddingBottom: isEditing ? Math.max(bottomInset, kbHeight) : bottomInset,
         };
-    }, [isEditing, bottomInset]);
+        syncAfterSheet();
+        const timer = setTimeout(syncAfterSheet, 180);
+        return () => clearTimeout(timer);
+    }, [imageSheetOpen, kbForceClosedSV, setPad]);
 
     const toolbarHeight = Platform.OS === 'android' ? 40 : 38;
+
+    const keyboardPadStyle = useMemo(() => ({
+        paddingBottom: isEditing
+            ? Math.max(bottomInset, kbPad > 0 ? kbPad + toolbarHeight : 0)
+            : bottomInset,
+    }), [isEditing, bottomInset, kbPad, toolbarHeight]);
+
     const toolbarFadeStyle = useAnimatedStyle(() => {
-        const kbProgress = kbForceClosedSV.value ? 0 : keyboardProgressSV.value;
+        const kbOpen = !kbForceClosedSV.value;
+        const kbProgress = kbOpen ? keyboardProgressSV.value : 0;
+        const kbHeight = kbOpen ? Math.max(0, -keyboardHeightSV.value) : 0;
         const p = (imageSheetOpen && !titleFocused) ? 1 : (titleFocused ? 0 : kbProgress);
+        const offset = Math.max(bottomInset, kbHeight);
         return {
-            height: p * toolbarHeight,
             opacity: p,
+            transform: [{ translateY: -offset + (1 - p) * toolbarHeight }],
         };
-    }, [imageSheetOpen, titleFocused, toolbarHeight]);
+    }, [imageSheetOpen, titleFocused, bottomInset, toolbarHeight]);
 
     return {
         isKeyboardVisible,
