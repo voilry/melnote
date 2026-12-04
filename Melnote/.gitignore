@@ -46,3 +46,11 @@ yarn-error.*
 # policy docs at repo root
 privacy and policy.md
 terms of service.md
+privacy_and_policy.md
+terms_of_service.md
+MELNOTE_BUG_AUDIT.md
+bug-popup.txt
+screensizefix-issue.txt
+
+# gitignore itself
+.gitignore
