@@ -50,7 +50,7 @@ import { Figtree_800ExtraBold } from '@expo-google-fonts/figtree/800ExtraBold';
 import { Figtree_900Black } from '@expo-google-fonts/figtree/900Black';
 import { BricolageGrotesque_700Bold, BricolageGrotesque_800ExtraBold } from '@expo-google-fonts/bricolage-grotesque';
 import { Fraunces_700Bold, Fraunces_900Black } from '@expo-google-fonts/fraunces';
-import { JetBrainsMono_400Regular } from '@expo-google-fonts/jetbrains-mono';
+import { JetBrainsMono_400Regular } from '@expo-google-fonts/jetbrains-mono/400Regular';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { initErrorLog } from '../utils/errorLog';
